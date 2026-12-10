@@ -6,7 +6,7 @@
     <section class="header">
       <h1>Welcome to <span class="fancy"><%= it.APP_NAME %>.</span></h1>
       <p>Upload a .sb3 file and we'll generate a temporary link that anyone can use to view the project. The links are random, so people can only view the project if you share the link yourself.</p>
-      <p class="warning">Projects that have not been used for at least 30 days will be automatically deleted.</p>
+      <p class="warning">Projects that have not been used for at least 30 days will be automatically deleted. By uploading a project, you agree to our <a href="/privacy">privacy policy</a>.</p>
     </section>
 
     <section class="file">

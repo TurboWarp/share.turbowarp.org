@@ -9,6 +9,7 @@ const {notFound, createErrorHandler} = require('./errors');
 const {PUBLIC_URL} = require('./config/brand');
 const APIError = require('./APIError');
 const metrics = require('./metrics');
+const {logOperation} = require('./audit');
 
 const app = express();
 
@@ -16,9 +17,38 @@ app.set('case sensitive routing', true);
 app.set('x-powered-by', false);
 app.set('query parser', (q) => new URLSearchParams(q));
 
+/**
+ * @param {number} ms
+ * @returns {string}
+ */
+const formatTimeMs = (ms) => new Date(ms).toISOString().replace('T', ' ').replace(/\.\d+Z$/, 'Z');
+
+/**
+ * @param {number} seconds
+ * @returns {string}
+ */
+const formatTime = (seconds) => seconds ? formatTimeMs(seconds * 1000) : 'never';
+
+/**
+ * @param {number} bytes
+ * @returns {string}
+ */
+const formatBytes = (bytes) => {
+  if (bytes < 1000) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1000 * 1000) {
+    return `${(bytes / 1000).toFixed(1)} kB`;
+  }
+  return `${(bytes / 1000 / 1000).toFixed(1)} MB`;
+};
+
 const render = createRenderer({
   isAdmin: true,
-  PUBLIC_URL
+  PUBLIC_URL,
+  formatTime,
+  formatTimeMs,
+  formatBytes
 });
 
 app.use((req, res, next) => {
@@ -43,30 +73,146 @@ app.use((req, res, next) => {
 
 app.use(express.static(path.join(__dirname, '..', 'static')));
 
+const PAGE_SIZE = 100;
+
+/**
+ * @param {import('express').Request} req
+ * @param {string} name
+ * @returns {string|null}
+ */
+const getQueryString = (req, name) => {
+  const value = req.query.get(name);
+  return value ? value : null;
+};
+
+/**
+ * @param {import('express').Request} req
+ * @returns {number}
+ */
+const getOffset = (req) => {
+  const offset = +(req.query.get('offset') || 0);
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new APIError(400, 'invalid offset');
+  }
+  return offset;
+};
+
+/**
+ * @param {string} page
+ * @param {Record<string, string|number|null>} params
+ * @returns {string}
+ */
+const adminLink = (page, params) => {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== null && value !== undefined && value !== '' && value !== 0) {
+      search.set(key, `${value}`);
+    }
+  }
+  const query = search.toString();
+  return query ? `${page}?${query}` : page;
+};
+
 app.get('/', (req, res) => {
-  render(res, 'admin-reports', {
-    reports: db.getAllReports()
+  if (req.query.get('dismissed')) {
+    const offset = getOffset(req);
+    const reports = db.getDismissedReports({offset, limit: PAGE_SIZE + 1});
+    render(res, 'admin/reports', {
+      page: 'reports',
+      dismissed: true,
+      reports: reports.slice(0, PAGE_SIZE),
+      previousPage: offset > 0 ? adminLink('./', {dismissed: 1, offset: Math.max(0, offset - PAGE_SIZE)}) : null,
+      nextPage: reports.length > PAGE_SIZE ? adminLink('./', {dismissed: 1, offset: offset + PAGE_SIZE}) : null
+    });
+  } else {
+    render(res, 'admin/reports', {
+      page: 'reports',
+      dismissed: false,
+      reports: db.getOpenReports()
+    });
+  }
+});
+
+app.get('/projects', (req, res) => {
+  const creatorIP = getQueryString(req, 'ip');
+  const offset = getOffset(req);
+  const projects = db.getRecentProjects({creatorIP, offset, limit: PAGE_SIZE + 1});
+  render(res, 'admin/projects', {
+    page: 'projects',
+    projects: projects.slice(0, PAGE_SIZE),
+    creatorIP,
+    offset,
+    previousPage: offset > 0 ? adminLink('projects', {ip: creatorIP, offset: Math.max(0, offset - PAGE_SIZE)}) : null,
+    nextPage: projects.length > PAGE_SIZE ? adminLink('projects', {ip: creatorIP, offset: offset + PAGE_SIZE}) : null,
+    adminLink
   });
 });
 
-app.delete('/api/reports/:report', (req, res) => {
+app.get('/project', (req, res) => {
+  const projectId = getQueryString(req, 'id');
+  if (!projectId) {
+    throw new APIError(400, 'missing id');
+  }
+  const project = db.getAdminProject(projectId);
+  const log = db.getAuditLog({projectId, offset: 0, limit: PAGE_SIZE + 1});
+  render(res, 'admin/project', {
+    page: 'project',
+    projectId,
+    project,
+    log: log.slice(0, PAGE_SIZE),
+    moreLog: log.length > PAGE_SIZE ? adminLink('log', {project: projectId, offset: PAGE_SIZE}) : null,
+    adminLink
+  });
+});
+
+app.get('/log', (req, res) => {
+  const filters = {
+    projectId: getQueryString(req, 'project'),
+    ip: getQueryString(req, 'ip'),
+    action: getQueryString(req, 'action')
+  };
+  const linkParams = {
+    project: filters.projectId,
+    ip: filters.ip,
+    action: filters.action
+  };
+  const offset = getOffset(req);
+  const log = db.getAuditLog({...filters, offset, limit: PAGE_SIZE + 1});
+  render(res, 'admin/log', {
+    page: 'log',
+    filters,
+    log: log.slice(0, PAGE_SIZE),
+    offset,
+    previousPage: offset > 0 ? adminLink('log', {...linkParams, offset: Math.max(0, offset - PAGE_SIZE)}) : null,
+    nextPage: log.length > PAGE_SIZE ? adminLink('log', {...linkParams, offset: offset + PAGE_SIZE}) : null,
+    adminLink
+  });
+});
+
+app.put('/api/reports/:report/dismiss', (req, res) => {
   const reportId = +req.params.report;
   if (!Number.isSafeInteger(reportId)) {
     throw new APIError(400, 'invalid report ID');
   }
-  db.deleteReport(reportId);
+  const report = db.dismissReport(reportId);
+  if (report) {
+    logOperation(req, 'admin.report.dismiss', report.projectId, {reportId, reportBody: report.reportBody});
+  }
   res.json({});
 });
 
 app.put('/api/projects/:project/ignore-reports', (req, res) => {
-  // Also dismisses the project's existing reports
-  db.ignoreReports(req.params.project);
+  if (db.ignoreReports(req.params.project)) {
+    logOperation(req, 'admin.project.ignore-reports', req.params.project);
+  }
   res.json({});
 });
 
 app.delete('/api/projects/:project', (req, res) => {
+  const previous = db.getProjectText(req.params.project);
   // Also deletes the project's reports
   if (db.deleteProject(req.params.project)) {
+    logOperation(req, 'admin.project.delete', req.params.project, {previous});
     metrics.projectsDeleted.inc({by: 'admin'});
   }
   res.json({});

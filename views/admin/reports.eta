@@ -1,0 +1,48 @@
+<% layout('../layout', {
+  title: `Reports - ${it.APP_NAME} Admin`,
+  noindex: true,
+  scripts: ['js/common.js', 'js/admin.js']
+}) %>
+  <main class="admin">
+<%~ include('./nav', it) %>
+    <h1><%= it.dismissed ? 'Dismissed reports' : 'Reports' %></h1>
+    <p>
+<% if (it.dismissed) { %>
+      <a href="./">Open reports</a>
+<% } else { %>
+      <%= it.reports.length %> open &middot; <a href="./?dismissed=1">Dismissed</a>
+<% } %>
+    </p>
+<% for (const report of it.reports) { %>
+    <div class="admin-report admin-item<%= report.dismissedAt ? ' dismissed' : '' %>" data-project-id="<%= report.projectId %>" data-report-id="<%= report.reportId %>">
+      <h2><a href="<%= `project?id=${encodeURIComponent(report.projectId)}` %>"><%= report.projectTitle %></a> <span class="admin-muted">#<%= report.reportId %></span></h2>
+      <p><a href="<%= it.PUBLIC_URL %>/projects/<%= report.projectId %>" target="_blank">Public page</a></p>
+<% if (report.dismissedAt) { %>
+      <p class="admin-muted">Dismissed <%= it.formatTime(report.dismissedAt) %></p>
+<% } %>
+      <p>Project description:</p>
+      <textarea readonly autocomplete="off" class="admin-textarea">
+<%= report.projectDescription %></textarea>
+      <p>Report:</p>
+      <textarea readonly autocomplete="off" class="admin-textarea">
+<%= report.reportBody %></textarea>
+<% if (!report.dismissedAt) { %>
+      <p>
+        <button class="dismiss-report" data-report-id="<%= report.reportId %>">Dismiss report</button>
+        <button class="ignore-reports" data-project-id="<%= report.projectId %>">Dismiss and ignore future reports for project</button>
+        <button class="delete-project" data-project-id="<%= report.projectId %>">Delete project</button>
+      </p>
+<% } %>
+    </div>
+<% } %>
+<% if (it.previousPage || it.nextPage) { %>
+    <p class="admin-pagination">
+<% if (it.previousPage) { %>
+      <a href="<%= it.previousPage %>">&larr; Newer</a>
+<% } %>
+<% if (it.nextPage) { %>
+      <a href="<%= it.nextPage %>">Older &rarr;</a>
+<% } %>
+    </p>
+<% } %>
+  </main>

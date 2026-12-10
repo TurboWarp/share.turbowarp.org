@@ -1,7 +1,10 @@
 <% layout('./layout', {title: 'Privacy Policy'}) %>
   <main class="narrow">
     <h1>Privacy Policy</h1>
-    <p>During the experimental period, assume that any and all requests, IP addresses, and other browser metadata is being logged. This data will be removed later.</p>
+    <p>Due to the nature of this service and to help us prevent abuse, we record thorough audit logs for all uploads, edits, and reports.</p>
+    <p>This includes identifiable information, such as IP addresses, which may be retained indefinitely. This information is required for us to be able to operate this kind of website somewhat sanely in an era of AI agents and more. It is only visible to moderators.</p>
+    <p>Viewing a project does not trigger any sort of audit logging.</p>
+    <p>If you wish to not have your information logged in this way, please do not use this website.</p>
     <p>Uploaded projects and assets are stored unencrypted in the United States of America.</p>
     <p>This document may change at any time without warning.</p>
     <p>For concerns related to privacy or any other matter, see <a href="/contact">contact</a>.</p>

@@ -1,0 +1,28 @@
+<% layout('../layout', {
+  title: `Log - ${it.APP_NAME} Admin`,
+  noindex: true,
+  scripts: []
+}) %>
+  <main class="admin">
+<%~ include('./nav', it) %>
+    <h1>Log</h1>
+    <form method="get" action="log" class="admin-filters">
+      <label>Project ID <input name="project" value="<%= it.filters.projectId || '' %>" autocomplete="off"></label>
+      <label>IP <input name="ip" value="<%= it.filters.ip || '' %>" autocomplete="off"></label>
+      <label>Action <input name="action" value="<%= it.filters.action || '' %>" autocomplete="off" placeholder="e.g. project.create"></label>
+      <button>Filter</button>
+      <a href="log">Clear</a>
+    </form>
+<% if (it.filters.ip) { %>
+    <p><a href="<%= it.adminLink('projects', {ip: it.filters.ip}) %>">Projects created by <%= it.filters.ip %></a></p>
+<% } %>
+<%~ include('./log-table', it) %>
+    <p class="admin-pagination">
+<% if (it.previousPage) { %>
+      <a href="<%= it.previousPage %>">&larr; Newer</a>
+<% } %>
+<% if (it.nextPage) { %>
+      <a href="<%= it.nextPage %>">Older &rarr;</a>
+<% } %>
+    </p>
+  </main>

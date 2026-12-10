@@ -1,0 +1,5 @@
+  <nav class="admin-nav">
+    <a href="./"<% if (it.page === 'reports') { %> aria-current="page"<% } %>>Reports</a>
+    <a href="projects"<% if (it.page === 'projects') { %> aria-current="page"<% } %>>Projects</a>
+    <a href="log"<% if (it.page === 'log') { %> aria-current="page"<% } %>>Log</a>
+  </nav>

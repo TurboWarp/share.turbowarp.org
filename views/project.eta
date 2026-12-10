@@ -65,6 +65,7 @@
       <p>
         <button class="submit-report">Submit report</button>
       </p>
+      <p>By submitting a report, you agree to our <a href="/privacy">privacy policy</a>.</p>
     </details>
 
     <div class="owner-section" hidden>

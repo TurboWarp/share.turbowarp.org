@@ -95,6 +95,8 @@ test('static pages', async () => {
       .expect(200);
     assert.ok(res.text.includes('is not affiliated with Scratch'));
   }
+  const home = await request.get('/').expect(200);
+  assert.ok(home.text.includes('By uploading a project, you agree to our <a href="/privacy">privacy policy</a>'));
   await request.get('/style.css').expect('Content-Type', /css/).expect(200);
   await request.get('/robots.txt').expect(200);
   await request.get('/icons/green-flag-button.svg').expect(200);
@@ -343,22 +345,22 @@ test('reports and admin server', async () => {
   assert.ok(reports.text.includes(`https://share.turbowarp.org/projects/${project.projectId}`));
   assert.ok(!reports.text.includes('<footer>'));
   await adminRequest.get('/style.css').expect(200);
-  await adminRequest.get('/js/admin-reports.js').expect(200);
+  await adminRequest.get('/js/admin.js').expect(200);
   await adminRequest.get('/does-not-exist').expect(404);
 
-  const projectReports = () => db.getAllReports().filter((i) => i.projectId === project.projectId);
+  const projectReports = () => db.getOpenReports().filter((i) => i.projectId === project.projectId);
   assert.strictEqual(projectReports().length, 2);
   const reportId = projectReports()[0].reportId;
 
-  await adminRequest.delete('/api/reports/abc').expect(400);
-  await adminRequest.delete(`/api/reports/${reportId}`)
+  await adminRequest.put('/api/reports/abc/dismiss').expect(400);
+  await adminRequest.put(`/api/reports/${reportId}/dismiss`)
     .set('Sec-Fetch-Site', 'cross-site')
     .expect(403);
-  await adminRequest.delete(`/api/reports/${reportId}`)
+  await adminRequest.put(`/api/reports/${reportId}/dismiss`)
     .set('Sec-Fetch-Site', 'same-site')
     .expect(403);
   assert.strictEqual(projectReports().length, 2);
-  await adminRequest.delete(`/api/reports/${reportId}`)
+  await adminRequest.put(`/api/reports/${reportId}/dismiss`)
     .set('Sec-Fetch-Site', 'same-origin')
     .expect(200);
   assert.strictEqual(projectReports().length, 1);
@@ -375,7 +377,7 @@ test('reports and admin server', async () => {
 test('ignoring reports for a project', async () => {
   const project = await uploadCompleteProject([], 'Ignored project');
   const otherProject = await uploadCompleteProject([], 'Other project');
-  const reportsFor = (p) => db.getAllReports().filter((i) => i.projectId === p.projectId);
+  const reportsFor = (p) => db.getOpenReports().filter((i) => i.projectId === p.projectId);
   const report = (p) => request.post(`/api/projects/${p.projectId}/report`)
     .send({body: 'report'})
     .expect(200);
@@ -398,6 +400,7 @@ test('ignoring reports for a project', async () => {
 
   // Existing reports are dismissed and new ones look successful but aren't stored
   assert.strictEqual(reportsFor(project).length, 0);
+  assert.strictEqual(db.getDismissedReports({limit: 100, offset: 0}).filter((i) => i.projectId === project.projectId).length, 2);
   await report(project);
   assert.strictEqual(reportsFor(project).length, 0);
 
@@ -407,4 +410,184 @@ test('ignoring reports for a project', async () => {
 
   // Deleting the project cleans up the ignore entry
   await adminRequest.delete(`/api/projects/${project.projectId}`).expect(200);
+});
+
+const logFor = (projectId) => db.getAuditLog({projectId, limit: 1000, offset: 0}).reverse();
+
+const latestLogId = () => (db.getAuditLog({limit: 1, offset: 0})[0] || {logId: 0}).logId;
+const logSince = (logId) => db.getAuditLog({limit: 1000, offset: 0}).filter((i) => i.logId > logId).reverse();
+
+test('successful operations are audit logged', async () => {
+  const asset = makeAsset(`<svg xmlns="http://www.w3.org/2000/svg">${Math.random()}</svg>`);
+  const project = await createProject([asset], 'Logged project');
+  await uploadAsset(project.projectId, project.ownershipToken, asset).expect(200);
+  await request.post(`/api/projects/${project.projectId}/complete`)
+    .set('x-ownership-token', project.ownershipToken)
+    .expect(200);
+  await request.post(`/api/projects/${project.projectId}`)
+    .set('x-ownership-token', project.ownershipToken)
+    .set('X-Forwarded-For', '203.0.113.1, 198.51.100.7')
+    .set('User-Agent', 'test agent')
+    .send({title: 'Renamed', description: 'desc'})
+    .expect(200);
+  await request.post(`/api/projects/${project.projectId}`)
+    .set('x-ownership-token', project.ownershipToken)
+    .send({})
+    .expect(200);
+  await request.put(`/api/projects/${project.projectId}/started`).expect(200);
+  await request.post(`/api/projects/${project.projectId}/report`)
+    .send({body: 'logged report'})
+    .expect(200);
+  await request.get(`/projects/${project.projectId}`).expect(200);
+
+  const log = logFor(project.projectId);
+  assert.deepStrictEqual(log.map((i) => i.action), ['project.create', 'project.edit', 'project.report']);
+  const [create, edit, report] = log;
+
+  assert.strictEqual(create.details.title, 'Logged project');
+  assert.strictEqual(create.details.titleReplaced, false);
+  assert.strictEqual(create.details.assetCount, 1);
+  assert.strictEqual(create.details.missingAssetCount, 1);
+  assert.ok(create.ip);
+
+  assert.strictEqual(edit.ip, '198.51.100.7');
+  assert.strictEqual(edit.userAgent, 'test agent');
+  assert.strictEqual(edit.headers['x-forwarded-for'], '203.0.113.1, 198.51.100.7');
+  assert.deepStrictEqual(edit.details, {
+    previous: {title: 'Logged project', description: ''},
+    title: 'Renamed',
+    description: 'desc'
+  });
+  assert.ok(!JSON.stringify(log).includes(project.ownershipToken));
+  assert.match(edit.headers['x-ownership-token'], /^sha256:[a-f0-9]{16}$/);
+
+  assert.strictEqual(report.details.body, 'logged report');
+  assert.strictEqual(db.getOpenReports().find((i) => i.reportId === report.details.reportId).reportBody, 'logged report');
+
+  await request.delete(`/api/projects/${project.projectId}`)
+    .set('x-ownership-token', project.ownershipToken)
+    .expect(200);
+  const deletion = logFor(project.projectId).at(-1);
+  assert.strictEqual(deletion.action, 'project.delete');
+  assert.deepStrictEqual(deletion.details.previous, {title: 'Renamed', description: 'desc'});
+});
+
+test('failed and rejected operations are not audit logged', async () => {
+  const project = await uploadCompleteProject([], 'Unlogged attempts');
+  const before = latestLogId();
+
+  await request.post('/api/projects/new').send({title: 'x'}).expect(400);
+  await request.post('/api/projects/new').send({project: makeProjectJSON([]), assetInformation: {}, title: 5}).expect(400);
+  await request.post('/api/does-not-exist').expect(404);
+  await request.post(`/api/projects/${project.projectId}`)
+    .set('x-ownership-token', 'wrong')
+    .send({title: 'Hijacked'})
+    .expect(401);
+  await request.post(`/api/projects/${project.projectId}`)
+    .set('x-ownership-token', project.ownershipToken)
+    .send({title: 'ok', description: 'a'.repeat(10001)})
+    .expect(400);
+  await request.delete(`/api/projects/${project.projectId}`)
+    .set('x-ownership-token', 'wrong')
+    .expect(401);
+  await request.post(`/api/projects/${project.projectId}/report`)
+    .send({body: 'a'.repeat(50000)})
+    .expect(400);
+  await request.post('/api/projects/does-not-exist/report')
+    .send({body: 'report'})
+    .expect(404);
+  await adminRequest.delete(`/api/projects/${project.projectId}`)
+    .set('Sec-Fetch-Site', 'cross-site')
+    .expect(403);
+  await adminRequest.put('/api/reports/999999/dismiss').expect(200);
+  await adminRequest.put('/api/projects/does-not-exist/ignore-reports').expect(200);
+  await adminRequest.delete('/api/projects/does-not-exist').expect(200);
+
+  assert.deepStrictEqual(logSince(before), []);
+
+  assert.strictEqual(db.getProjectText(project.projectId).title, 'Unlogged attempts');
+});
+
+test('logged values are bounded by validation', async () => {
+  const before = latestLogId();
+  const project = await createProject([], 'a'.repeat(1000000));
+  const [create] = logSince(before);
+  assert.strictEqual(create.projectId, project.projectId);
+  assert.strictEqual(create.details.title, 'Project');
+  assert.strictEqual(create.details.titleReplaced, true);
+  assert.ok(JSON.stringify(create).length < 10000);
+});
+
+test('admin projects pages', async () => {
+  const project = await uploadCompleteProject([], 'Admin <listed> project');
+  await request.post(`/api/projects/${project.projectId}/report`)
+    .send({body: 'report for admin page'})
+    .expect(200);
+
+  const list = await adminRequest.get('/projects').expect(200);
+  assert.ok(list.text.includes('Admin &lt;listed&gt; project'));
+  assert.ok(list.text.includes(`project?id=${project.projectId}`));
+  const creatorIP = logFor(project.projectId)[0].ip;
+  assert.ok(list.text.includes(`projects?ip=${encodeURIComponent(creatorIP)}`));
+  const sameIP = await adminRequest.get(`/projects?ip=${encodeURIComponent(creatorIP)}`).expect(200);
+  assert.ok(sameIP.text.includes('Admin &lt;listed&gt; project'));
+  assert.ok(list.text.includes(`data-project-id="${project.projectId}"`));
+
+  const filtered = await adminRequest.get('/projects?ip=192.0.2.1').expect(200);
+  assert.ok(!filtered.text.includes('Admin &lt;listed&gt; project'));
+  assert.ok(filtered.text.includes('No projects.'));
+  await adminRequest.get('/projects?offset=-1').expect(400);
+  await adminRequest.get('/projects?offset=abc').expect(400);
+  await adminRequest.get('/projects?offset=100').expect(200);
+
+  const detail = await adminRequest.get(`/project?id=${project.projectId}`).expect(200);
+  assert.ok(detail.text.includes('Admin &lt;listed&gt; project'));
+  assert.ok(detail.text.includes('report for admin page'));
+  assert.ok(detail.text.includes('project.create'));
+  assert.ok(detail.text.includes('project.report'));
+  await adminRequest.get('/project').expect(400);
+
+  const log = await adminRequest.get(`/log?project=${project.projectId}&action=project.report`).expect(200);
+  assert.ok(log.text.includes('report for admin page'));
+  assert.ok(!log.text.includes('>project.create<'));
+  await adminRequest.get('/log').expect(200);
+
+  await adminRequest.delete(`/api/projects/${project.projectId}`).expect(200);
+  const deletion = logFor(project.projectId).at(-1);
+  assert.strictEqual(deletion.action, 'admin.project.delete');
+  assert.strictEqual(deletion.details.previous.title, 'Admin <listed> project');
+
+  const listAfter = await adminRequest.get('/projects').expect(200);
+  assert.ok(!listAfter.text.includes(project.projectId));
+  const detailAfter = await adminRequest.get(`/project?id=${project.projectId}`).expect(200);
+  assert.ok(detailAfter.text.includes('Deleted or never existed'));
+  assert.ok(detailAfter.text.includes('admin.project.delete'));
+});
+
+test('dismissing a report is logged against its project', async () => {
+  const project = await uploadCompleteProject([], 'Dismissed report project');
+  await request.post(`/api/projects/${project.projectId}/report`)
+    .send({body: 'to be dismissed'})
+    .expect(200);
+  const reportId = db.getOpenReports().find((i) => i.projectId === project.projectId).reportId;
+  await adminRequest.put(`/api/reports/${reportId}/dismiss`).expect(200);
+  const dismissal = logFor(project.projectId).at(-1);
+  assert.strictEqual(dismissal.action, 'admin.report.dismiss');
+  assert.strictEqual(dismissal.details.reportBody, 'to be dismissed');
+
+  assert.ok(!db.getOpenReports().some((i) => i.reportId === reportId));
+  const dismissed = db.getDismissedReports({limit: 100, offset: 0}).find((i) => i.reportId === reportId);
+  assert.strictEqual(dismissed.reportBody, 'to be dismissed');
+  assert.ok(dismissed.dismissedAt > 0);
+
+  const open = await adminRequest.get('/').expect(200);
+  assert.ok(!open.text.includes('to be dismissed'));
+  const dismissedPage = await adminRequest.get('/?dismissed=1').expect(200);
+  assert.ok(dismissedPage.text.includes('to be dismissed'));
+  const projectPage = await adminRequest.get(`/project?id=${project.projectId}`).expect(200);
+  assert.ok(projectPage.text.includes('to be dismissed'));
+
+  const before = latestLogId();
+  await adminRequest.put(`/api/reports/${reportId}/dismiss`).expect(200);
+  assert.deepStrictEqual(logSince(before), []);
 });

@@ -1,0 +1,71 @@
+<% layout('../layout', {
+  title: `Projects - ${it.APP_NAME} Admin`,
+  noindex: true,
+  scripts: ['js/common.js', 'js/admin.js']
+}) %>
+  <main class="admin">
+<%~ include('./nav', it) %>
+    <h1>Projects</h1>
+<% if (it.creatorIP) { %>
+    <p>Created by <span class="monospace"><%= it.creatorIP %></span> &middot; <a href="<%= it.adminLink('log', {ip: it.creatorIP}) %>">Log</a> &middot; <a href="projects">Show all</a></p>
+<% } %>
+<% if (it.projects.length === 0) { %>
+    <p>No projects.</p>
+<% } else { %>
+    <table class="admin-table">
+      <thead>
+        <tr>
+          <th>Created (UTC)</th>
+          <th>Title</th>
+          <th>Size</th>
+          <th>Last visited / started</th>
+          <th>Reports</th>
+          <th>Creator</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+<% for (const project of it.projects) { %>
+        <tr class="admin-item" data-project-id="<%= project.projectId %>">
+          <td class="nowrap"><%= it.formatTime(project.createdAt) %></td>
+          <td>
+            <a href="<%= it.adminLink('project', {id: project.projectId}) %>"><%= project.title %></a>
+<% if (!project.complete) { %>
+            <span class="admin-tag">incomplete</span>
+<% } %>
+            <div><a href="<%= it.PUBLIC_URL %>/projects/<%= project.projectId %>" target="_blank" class="monospace">public page</a></div>
+          </td>
+          <td class="nowrap">
+            <%= it.formatBytes(project.projectJSONSize + project.assetSize) %>
+            <div><%= project.assetCount %> asset(s)</div>
+          </td>
+          <td class="nowrap">
+            <%= it.formatTime(project.lastVisitedAt) %>
+            <div><%= it.formatTime(project.lastStartedAt) %></div>
+          </td>
+          <td><%= project.reportCount || '' %></td>
+          <td class="admin-user-agent">
+<% if (project.creatorIP) { %>
+            <a href="<%= it.adminLink('projects', {ip: project.creatorIP}) %>" class="monospace"><%= project.creatorIP %></a>
+            <div><%= project.creatorUserAgent || '' %></div>
+<% } else { %>
+            unknown
+<% } %>
+          </td>
+          <td>
+            <button class="delete-project" data-project-id="<%= project.projectId %>">Delete</button>
+          </td>
+        </tr>
+<% } %>
+      </tbody>
+    </table>
+<% } %>
+    <p class="admin-pagination">
+<% if (it.previousPage) { %>
+      <a href="<%= it.previousPage %>">&larr; Newer</a>
+<% } %>
+<% if (it.nextPage) { %>
+      <a href="<%= it.nextPage %>">Older &rarr;</a>
+<% } %>
+    </p>
+  </main>

@@ -118,11 +118,17 @@ END;`);
 
 db.exec(`CREATE INDEX IF NOT EXISTS complete_project_assets_by_sha256 ON complete_project_assets(asset_sha256);`);
 
+/*
+  BEGIN TRANSACTION;
+  ALTER TABLE admin_project_reports ADD COLUMN dismissed_at INTEGER;
+  COMMIT;
+*/
 db.exec(`
 CREATE TABLE IF NOT EXISTS admin_project_reports (
   report_id INTEGER PRIMARY KEY NOT NULL,
   report_body TEXT NOT NULL,
-  project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE
+  project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+  dismissed_at INTEGER
 ) STRICT;
 `);
 
@@ -133,7 +139,25 @@ CREATE TABLE IF NOT EXISTS admin_ignored_report_projects (
 ) STRICT;
 `);
 
-const _getTotalProjectDataSize = db.prepare('SELECT sum(length(data)) AS size FROM projects;');
+db.exec(`CREATE INDEX IF NOT EXISTS projects_by_created_at ON projects(created_at);`);
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS audit_log (
+  log_id INTEGER PRIMARY KEY NOT NULL,
+  created_at INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  -- not a foreign key so the log outlives deleted projects
+  project_id TEXT,
+  ip TEXT,
+  user_agent TEXT,
+  headers TEXT NOT NULL,
+  details TEXT NOT NULL
+) STRICT;
+`);
+db.exec(`CREATE INDEX IF NOT EXISTS audit_log_by_project ON audit_log(project_id, action);`);
+db.exec(`CREATE INDEX IF NOT EXISTS audit_log_by_ip ON audit_log(ip);`);
+
+const _getTotalProjectDataSize =db.prepare('SELECT sum(length(data)) AS size FROM projects;');
 const _getTotalCompleteAssetSize = db.prepare('SELECT sum(length(data)) AS size FROM assets;');
 const _getTotalIncompleteAssetSize = db.prepare('SELECT sum(asset_size) AS size FROM incomplete_project_assets;');
 const getTotalSizeOfEverything = () => {
@@ -163,6 +187,7 @@ const getTotalSizeOfEverything = () => {
  * @property {string} projectId
  * @property {string} projectTitle
  * @property {string} projectDescription
+ * @property {number|null} dismissedAt
  */
 
 const _insertProject = db.prepare(`
@@ -475,57 +500,87 @@ const _createReport = db.prepare(`
 /**
  * @param {string} projectId
  * @param {string} reportBody
- * @returns {boolean} false if reports for this project are being ignored
+ * @returns {number|null}
  */
 const createReport = (projectId, reportBody) => {
-  return _createReport.run({projectId, reportBody}).changes > 0;
+  const result = _createReport.run({projectId, reportBody});
+  return result.changes > 0 ? Number(result.lastInsertRowid) : null;
 };
 
 const _ignoreReports = db.prepare(`
   INSERT INTO admin_ignored_report_projects (project_id)
   SELECT project_id FROM projects WHERE project_id=? ON CONFLICT DO NOTHING;
 `);
-const _deleteProjectReports = db.prepare(`DELETE FROM admin_project_reports WHERE project_id=?;`);
+const _dismissProjectReports = db.prepare(`
+  UPDATE admin_project_reports SET dismissed_at=strftime('%s', 'now')
+  WHERE project_id=? AND dismissed_at IS NULL;
+`);
 const ignoreReports = db.transaction(
   /**
-   * Dismisses all of a project's reports and discards any future ones.
    * @param {string} projectId
+   * @returns {boolean}
    */
   (projectId) => {
-    _ignoreReports.run(projectId);
-    _deleteProjectReports.run(projectId);
+    const ignored = _ignoreReports.run(projectId).changes > 0;
+    _dismissProjectReports.run(projectId);
+    return ignored;
   }
 );
 
-const _deleteReport = db.prepare(`DELETE FROM admin_project_reports WHERE report_id=?;`);
+const _dismissReport = db.prepare(`
+  UPDATE admin_project_reports SET dismissed_at=strftime('%s', 'now')
+  WHERE report_id=? AND dismissed_at IS NULL
+  RETURNING project_id, report_body;
+`);
 /**
  * @param {number} reportId
+ * @returns {{projectId: string; reportBody: string}|null}
  */
-const deleteReport = (reportId) => {
-  _deleteReport.run(reportId);
+const dismissReport = (reportId) => {
+  const result = _dismissReport.get(reportId);
+  if (!result) {
+    return null;
+  }
+  return {
+    projectId: result.project_id,
+    reportBody: result.report_body
+  };
 };
 
-const _getAllReports = db.prepare(`
+const parseReportRow = (row) => ({
+  reportId: row.report_id,
+  projectId: row.project_id,
+  reportBody: row.report_body,
+  projectTitle: row.project_title,
+  projectDescription: row.project_description,
+  dismissedAt: row.dismissed_at
+});
+
+const REPORT_SELECT = `
   SELECT
     report_id,
     project_id,
     report_body,
     project_title,
-    project_description
-  FROM admin_project_reports INNER JOIN projects USING(project_id);
-`);
+    project_description,
+    dismissed_at
+  FROM admin_project_reports INNER JOIN projects USING(project_id)
+`;
+
+const _getOpenReports = db.prepare(`${REPORT_SELECT} WHERE dismissed_at IS NULL ORDER BY report_id;`);
 /**
  * @returns {Report[]}
  */
-const getAllReports = () => {
-  return _getAllReports.all().map(response => ({
-    reportId: response.report_id,
-    projectId: response.project_id,
-    reportBody: response.report_body,
-    projectTitle: response.project_title,
-    projectDescription: response.project_description,
-  }));
-};
+const getOpenReports = () => _getOpenReports.all().map(parseReportRow);
+
+const _getDismissedReports = db.prepare(`
+  ${REPORT_SELECT} WHERE dismissed_at IS NOT NULL ORDER BY dismissed_at DESC, report_id DESC LIMIT ? OFFSET ?;
+`);
+/**
+ * @param {{limit: number; offset: number}} options
+ * @returns {Report[]}
+ */
+const getDismissedReports = ({limit, offset}) => _getDismissedReports.all(limit, offset).map(parseReportRow);
 
 const _markProjectAsVisited = db.prepare(`UPDATE projects SET last_visited_at = strftime('%s', 'now') WHERE project_id=?;`);
 /**
@@ -551,6 +606,192 @@ const markProjectAsStarted = (projectId) => {
   _markProjectAsStarted.run(projectId);
 };
 
+const _getProjectText = db.prepare(`SELECT project_title, project_description FROM projects WHERE project_id=?;`);
+/**
+ * @param {string} projectId
+ * @returns {{title: string; description: string}|null}
+ */
+const getProjectText = (projectId) => {
+  const result = _getProjectText.get(projectId);
+  if (!result) {
+    return null;
+  }
+  return {
+    title: result.project_title,
+    description: result.project_description
+  };
+};
+
+const _insertAuditLog = db.prepare(`
+  INSERT INTO audit_log (created_at, action, project_id, ip, user_agent, headers, details)
+  VALUES (@createdAt, @action, @projectId, @ip, @userAgent, @headers, @details);
+`);
+/**
+ * @typedef AuditLogEntry
+ * @property {number} createdAt
+ * @property {string} action
+ * @property {string|null} projectId
+ * @property {string|null} ip
+ * @property {string|null} userAgent
+ * @property {Record<string, unknown>} headers
+ * @property {Record<string, unknown>} details
+ */
+/**
+ * @param {AuditLogEntry} entry
+ */
+const insertAuditLog = (entry) => {
+  _insertAuditLog.run({
+    ...entry,
+    headers: JSON.stringify(entry.headers),
+    details: JSON.stringify(entry.details)
+  });
+};
+
+/**
+ * @typedef {AuditLogEntry & {logId: number}} StoredAuditLogEntry
+ */
+
+const parseAuditLogRow = (row) => ({
+  logId: row.log_id,
+  createdAt: row.created_at,
+  action: row.action,
+  projectId: row.project_id,
+  ip: row.ip,
+  userAgent: row.user_agent,
+  headers: JSON.parse(row.headers),
+  details: JSON.parse(row.details)
+});
+
+const _getAuditLog = db.prepare(`
+  SELECT * FROM audit_log
+  WHERE
+    (@projectId IS NULL OR project_id=@projectId) AND
+    (@ip IS NULL OR ip=@ip) AND
+    (@action IS NULL OR action=@action)
+  ORDER BY log_id DESC
+  LIMIT @limit OFFSET @offset;
+`);
+/**
+ * @param {{projectId?: string|null; ip?: string|null; action?: string|null; limit: number; offset: number}} options
+ * @returns {StoredAuditLogEntry[]}
+ */
+const getAuditLog = ({projectId = null, ip = null, action = null, limit, offset}) => {
+  return _getAuditLog.all({projectId, ip, action, limit, offset}).map(parseAuditLogRow);
+};
+
+/**
+ * @typedef AdminProjectSummary
+ * @property {string} projectId
+ * @property {boolean} complete
+ * @property {string} title
+ * @property {number} createdAt
+ * @property {number} lastVisitedAt
+ * @property {number} lastLoadedAt
+ * @property {number} lastStartedAt
+ * @property {number} projectJSONSize
+ * @property {number} assetCount
+ * @property {number} assetSize
+ * @property {number} reportCount
+ * @property {string|null} creatorIP
+ * @property {string|null} creatorUserAgent
+ */
+
+const ADMIN_PROJECT_SUMMARY_SELECT = `
+  SELECT
+    projects.project_id,
+    projects.complete,
+    projects.project_title,
+    projects.created_at,
+    projects.last_visited_at,
+    projects.last_loaded_at,
+    projects.last_started_at,
+    length(projects.data) AS project_json_size,
+    (SELECT count(*) FROM complete_project_assets WHERE project_id=projects.project_id) AS asset_count,
+    (
+      SELECT coalesce(sum(length(assets.data)), 0)
+      FROM complete_project_assets INNER JOIN assets USING(asset_sha256)
+      WHERE complete_project_assets.project_id=projects.project_id
+    ) AS asset_size,
+    (SELECT count(*) FROM admin_project_reports WHERE project_id=projects.project_id AND dismissed_at IS NULL) AS report_count,
+    creation.ip AS creator_ip,
+    creation.user_agent AS creator_user_agent
+  FROM projects
+  LEFT JOIN audit_log AS creation ON creation.log_id=(
+    SELECT min(log_id) FROM audit_log WHERE project_id=projects.project_id AND action='project.create'
+  )
+`;
+
+const parseAdminProjectSummaryRow = (row) => ({
+  projectId: row.project_id,
+  complete: !!row.complete,
+  title: row.project_title,
+  createdAt: row.created_at,
+  lastVisitedAt: row.last_visited_at,
+  lastLoadedAt: row.last_loaded_at,
+  lastStartedAt: row.last_started_at,
+  projectJSONSize: row.project_json_size,
+  assetCount: row.asset_count,
+  assetSize: row.asset_size,
+  reportCount: row.report_count,
+  creatorIP: row.creator_ip,
+  creatorUserAgent: row.creator_user_agent
+});
+
+const _getRecentProjects = db.prepare(`
+  ${ADMIN_PROJECT_SUMMARY_SELECT}
+  WHERE
+    @creatorIP IS NULL OR
+    projects.project_id IN (SELECT project_id FROM audit_log WHERE ip=@creatorIP AND action='project.create')
+  ORDER BY projects.created_at DESC, projects.rowid DESC
+  LIMIT @limit OFFSET @offset;
+`);
+/**
+ * @param {{creatorIP?: string|null; limit: number; offset: number}} options
+ * @returns {AdminProjectSummary[]}
+ */
+const getRecentProjects = ({creatorIP = null, limit, offset}) => {
+  return _getRecentProjects.all({creatorIP, limit, offset}).map(parseAdminProjectSummaryRow);
+};
+
+const _getAdminProject = db.prepare(`
+  ${ADMIN_PROJECT_SUMMARY_SELECT}
+  WHERE projects.project_id=?;
+`);
+const _getProjectReports = db.prepare(`
+  SELECT report_id, report_body, dismissed_at FROM admin_project_reports WHERE project_id=? ORDER BY report_id;
+`);
+const _isIgnoringReports = db.prepare(`SELECT 1 FROM admin_ignored_report_projects WHERE project_id=?;`);
+const _countOwnershipTokens = db.prepare(`SELECT count(*) AS count FROM ownership_tokens WHERE project_id=?;`);
+const _countIncompleteAssets = db.prepare(`SELECT count(*) AS count FROM incomplete_project_assets WHERE project_id=?;`);
+/**
+ * @param {string} projectId
+ * @returns {(AdminProjectSummary & {
+ *   description: string;
+ *   reports: {reportId: number; reportBody: string; dismissedAt: number|null}[];
+ *   ignoringReports: boolean;
+ *   ownershipTokenCount: number;
+ *   incompleteAssetCount: number;
+ * })|null}
+ */
+const getAdminProject = (projectId) => {
+  const row = _getAdminProject.get(projectId);
+  if (!row) {
+    return null;
+  }
+  return {
+    ...parseAdminProjectSummaryRow(row),
+    description: getProjectText(projectId).description,
+    reports: _getProjectReports.all(projectId).map((report) => ({
+      reportId: report.report_id,
+      reportBody: report.report_body,
+      dismissedAt: report.dismissed_at
+    })),
+    ignoringReports: !!_isIgnoringReports.get(projectId),
+    ownershipTokenCount: _countOwnershipTokens.get(projectId).count,
+    incompleteAssetCount: _countIncompleteAssets.get(projectId).count
+  };
+};
+
 const _countProjects = db.prepare('SELECT complete, count(*) AS count FROM projects GROUP BY complete;');
 /**
  * @returns {{complete: number; incomplete: number}}
@@ -569,7 +810,7 @@ const countProjects = () => {
 const _countAssets = db.prepare('SELECT count(*) AS count FROM assets;');
 const countAssets = () => _countAssets.get().count;
 
-const _countReports = db.prepare('SELECT count(*) AS count FROM admin_project_reports;');
+const _countReports = db.prepare('SELECT count(*) AS count FROM admin_project_reports WHERE dismissed_at IS NULL;');
 const countReports = () => _countReports.get().count;
 
 const getStorageSizes = () => ({
@@ -604,10 +845,16 @@ module.exports = {
   setProjectDescription,
   deleteProject,
   createReport,
-  deleteReport,
+  dismissReport,
   ignoreReports,
-  getAllReports,
+  getOpenReports,
+  getDismissedReports,
   markProjectAsVisited,
   markProjectAsLoaded,
-  markProjectAsStarted
+  markProjectAsStarted,
+  getProjectText,
+  insertAuditLog,
+  getAuditLog,
+  getRecentProjects,
+  getAdminProject
 };

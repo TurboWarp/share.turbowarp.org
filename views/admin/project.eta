@@ -1,0 +1,65 @@
+<% layout('../layout', {
+  title: `${it.project ? it.project.title : it.projectId} - ${it.APP_NAME} Admin`,
+  noindex: true,
+  scripts: ['js/common.js', 'js/admin.js']
+}) %>
+  <main class="admin">
+<%~ include('./nav', it) %>
+<% if (it.project) { %>
+<% const project = it.project; %>
+    <div class="admin-item" data-project-id="<%= project.projectId %>">
+      <h1><%= project.title %></h1>
+      <table class="admin-table admin-properties">
+        <tr><th>ID</th><td class="monospace"><%= project.projectId %></td></tr>
+        <tr><th>Public page</th><td><a href="<%= it.PUBLIC_URL %>/projects/<%= project.projectId %>" target="_blank"><%= it.PUBLIC_URL %>/projects/<%= project.projectId %></a></td></tr>
+        <tr><th>Status</th><td><%= project.complete ? 'complete' : `incomplete, waiting for ${project.incompleteAssetCount} asset(s)` %></td></tr>
+        <tr><th>Created</th><td><%= it.formatTime(project.createdAt) %></td></tr>
+        <tr><th>Creator</th><td>
+<% if (project.creatorIP) { %>
+          <a href="<%= it.adminLink('projects', {ip: project.creatorIP}) %>" class="monospace"><%= project.creatorIP %></a> &middot; <%= project.creatorUserAgent || 'no user agent' %>
+<% } else { %>
+          unknown
+<% } %>
+        </td></tr>
+        <tr><th>Last visited</th><td><%= it.formatTime(project.lastVisitedAt) %></td></tr>
+        <tr><th>Last loaded</th><td><%= it.formatTime(project.lastLoadedAt) %></td></tr>
+        <tr><th>Last started</th><td><%= it.formatTime(project.lastStartedAt) %></td></tr>
+        <tr><th>Size</th><td><%= it.formatBytes(project.projectJSONSize) %> project.json + <%= it.formatBytes(project.assetSize) %> in <%= project.assetCount %> asset(s)</td></tr>
+        <tr><th>Ownership tokens</th><td><%= project.ownershipTokenCount %></td></tr>
+        <tr><th>Reports</th><td><%= project.ignoringReports ? 'new reports are being ignored' : 'accepting new reports' %></td></tr>
+      </table>
+      <p>Description:</p>
+      <textarea readonly autocomplete="off" class="admin-textarea">
+<%= project.description %></textarea>
+<% for (const report of project.reports) { %>
+      <div class="admin-report<%= report.dismissedAt ? ' dismissed' : '' %>" data-project-id="<%= project.projectId %>" data-report-id="<%= report.reportId %>">
+        <p>
+          Report #<%= report.reportId %>
+<% if (report.dismissedAt) { %>
+          <span class="admin-muted">dismissed <%= it.formatTime(report.dismissedAt) %></span>
+<% } %>
+        </p>
+        <textarea readonly autocomplete="off" class="admin-textarea">
+<%= report.reportBody %></textarea>
+<% if (!report.dismissedAt) { %>
+        <p><button class="dismiss-report" data-report-id="<%= report.reportId %>">Dismiss report</button></p>
+<% } %>
+      </div>
+<% } %>
+      <p>
+<% if (!project.ignoringReports) { %>
+        <button class="ignore-reports" data-project-id="<%= project.projectId %>">Dismiss and ignore future reports for project</button>
+<% } %>
+        <button class="delete-project" data-project-id="<%= project.projectId %>">Delete project</button>
+      </p>
+    </div>
+<% } else { %>
+    <h1 class="monospace"><%= it.projectId %></h1>
+    <p>Deleted or never existed.</p>
+<% } %>
+    <h2>Log</h2>
+<%~ include('./log-table', it) %>
+<% if (it.moreLog) { %>
+    <p class="admin-pagination"><a href="<%= it.moreLog %>">Older entries &rarr;</a></p>
+<% } %>
+  </main>

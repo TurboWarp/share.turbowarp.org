@@ -9,6 +9,7 @@ const APIError = require('./APIError');
 const Limits = require('./config/limits');
 const {parseProject} = require('./parse');
 const {isNaughty} = require('./naughty');
+const {logOperation} = require('./audit');
 
 const app = express();
 
@@ -176,7 +177,8 @@ app.post('/api/projects/new', newProjectBody, (req, res) => {
   if (typeof title !== 'string') {
     throw new APIError(400, 'invalid or missing title');
   }
-  if (isNaughty(title) || title.length > Limits.MAX_TITLE_LENGTH) {
+  const titleReplaced = isNaughty(title) || title.length > Limits.MAX_TITLE_LENGTH;
+  if (titleReplaced) {
     title = 'Project';
   }
 
@@ -192,6 +194,14 @@ app.post('/api/projects/new', newProjectBody, (req, res) => {
   for (const md5ext of parsedProject.md5exts) {
     projectSize += body.assetInformation[md5ext].size;
   }
+  logOperation(req, 'project.create', incompleteProject.projectId, {
+    title,
+    titleReplaced,
+    projectJSONSize: projectJSON.byteLength,
+    projectSize,
+    assetCount: parsedProject.md5exts.length,
+    missingAssetCount: incompleteProject.missingMd5exts.length
+  });
   metrics.projectsCreated.inc();
   metrics.projectAssets.inc({state: 'reused'}, parsedProject.md5exts.length - incompleteProject.missingMd5exts.length);
   metrics.projectAssets.inc({state: 'missing'}, incompleteProject.missingMd5exts.length);
@@ -211,28 +221,38 @@ app.get('/api/projects/:project', (req, res) => {
 
 app.post('/api/projects/:project', smallJSONBody, (req, res) => {
   validateOwnership(req);
+  const projectId = req.params.project;
   const body = req.body || {};
 
-  const title = body.title;
-  if (typeof title === 'string') {
+  const title = typeof body.title === 'string' ? body.title : null;
+  if (title !== null) {
     if (isNaughty(title)) {
       throw new APIError(400, 'title is naughty');
     }
     if (title.length > Limits.MAX_TITLE_LENGTH) {
       throw new APIError(400, 'title is too long');
     }
-    db.setProjectTitle(req.params.project, title);
   }
 
-  const description = body.description;
-  if (typeof description === 'string') {
+  const description = typeof body.description === 'string' ? body.description : null;
+  if (description !== null) {
     if (isNaughty(description)) {
       throw new APIError(400, 'description is naughty');
     }
     if (description.length > Limits.MAX_DESCRIPTION_LENGTH) {
       throw new APIError(400, 'description is too long');
     }
-    db.setProjectDescription(req.params.project, description);
+  }
+
+  if (title !== null || description !== null) {
+    const previous = db.getProjectText(projectId);
+    if (title !== null) {
+      db.setProjectTitle(projectId, title);
+    }
+    if (description !== null) {
+      db.setProjectDescription(projectId, description);
+    }
+    logOperation(req, 'project.edit', projectId, {previous, title, description});
   }
 
   res.json({});
@@ -240,7 +260,9 @@ app.post('/api/projects/:project', smallJSONBody, (req, res) => {
 
 app.delete('/api/projects/:project', (req, res) => {
   validateOwnership(req);
+  const previous = db.getProjectText(req.params.project);
   if (db.deleteProject(req.params.project)) {
+    logOperation(req, 'project.delete', req.params.project, {previous});
     metrics.projectsDeleted.inc({by: 'owner'});
   }
   res.json({});
@@ -277,7 +299,11 @@ app.post('/api/projects/:project/report', smallJSONBody, (req, res) => {
 
   // Throws 404 if the project doesn't exist
   db.getCompleteProjectMetadata(projectId);
-  const stored = db.createReport(projectId, reportBody);
+  const reportId = db.createReport(projectId, reportBody);
+  const stored = reportId !== null;
+  if (stored) {
+    logOperation(req, 'project.report', projectId, {reportId, body: reportBody});
+  }
   metrics.reports.inc({ignored: stored ? 'false' : 'true'});
 
   // Ignored reports still look successful so the reporter doesn't try to work around it.

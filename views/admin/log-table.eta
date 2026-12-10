@@ -1,0 +1,44 @@
+<% if (it.log.length === 0) { %>
+    <p>No log entries.</p>
+<% } else { %>
+    <table class="admin-table admin-log">
+      <thead>
+        <tr>
+          <th>Time (UTC)</th>
+          <th>Action</th>
+          <th>Project</th>
+          <th>IP</th>
+          <th>User agent</th>
+          <th>Details</th>
+        </tr>
+      </thead>
+      <tbody>
+<% for (const entry of it.log) { %>
+        <tr>
+          <td class="nowrap"><%= it.formatTimeMs(entry.createdAt) %></td>
+          <td class="nowrap"><a href="<%= it.adminLink('log', {action: entry.action}) %>"><%= entry.action %></a></td>
+          <td>
+<% if (entry.projectId) { %>
+            <a href="<%= it.adminLink('project', {id: entry.projectId}) %>" class="monospace"><%= entry.projectId.slice(0, 8) %></a>
+<% } %>
+          </td>
+          <td>
+<% if (entry.ip) { %>
+            <a href="<%= it.adminLink('log', {ip: entry.ip}) %>" class="monospace"><%= entry.ip %></a>
+<% } %>
+          </td>
+          <td class="admin-user-agent"><%= entry.userAgent || '' %></td>
+          <td>
+<% if (Object.keys(entry.details).length) { %>
+            <pre><%= JSON.stringify(entry.details, null, 2) %></pre>
+<% } %>
+            <details>
+              <summary>Headers</summary>
+              <pre><%= JSON.stringify(entry.headers, null, 2) %></pre>
+            </details>
+          </td>
+        </tr>
+<% } %>
+      </tbody>
+    </table>
+<% } %>
