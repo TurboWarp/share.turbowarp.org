@@ -126,6 +126,8 @@ test('full upload flow', async () => {
   // Not visible until complete
   await request.get(`/projects/${project.projectId}`).expect(404);
   await request.get(`/api/projects/${project.projectId}`).expect(404);
+  const incompleteAssets = await request.get(`/api/projects/${project.projectId}/assets`).expect(404);
+  assert.strictEqual(incompleteAssets.headers['cache-control'], undefined);
 
   // Can't complete with missing assets
   await request.post(`/api/projects/${project.projectId}/complete`)
@@ -160,7 +162,12 @@ test('full upload flow', async () => {
     .expect(200);
   assert.ok(page.text.includes('&lt;b&gt;title&lt;/b&gt;'));
   assert.ok(!page.text.includes('<b>title</b>'));
-  assert.ok(page.text.includes(asset.sha256));
+
+  const projectAssets = await request.get(`/api/projects/${project.projectId}/assets`)
+    .expect('Content-Type', /json/)
+    .expect('Cache-Control', /immutable/)
+    .expect(200);
+  assert.deepStrictEqual(projectAssets.body, {[asset.md5ext]: asset.sha256});
 
   const projectData = await request.get(`/api/projects/${project.projectId}`)
     .buffer(true)
@@ -215,6 +222,7 @@ test('assets are deduplicated and garbage collected', async () => {
     .expect(200);
   await request.get(`/api/assets/${asset.sha256}`).expect(404);
   await request.get(`/projects/${second.projectId}`).expect(404);
+  await request.get(`/api/projects/${second.projectId}/assets`).expect(404);
 });
 
 test('asset caching', async (t) => {
@@ -316,8 +324,8 @@ test('custom fonts', async () => {
   await request.post(`/api/projects/${res.body.projectId}/complete`)
     .set('x-ownership-token', res.body.ownershipToken)
     .expect(200);
-  const page = await request.get(`/projects/${res.body.projectId}`).expect(200);
-  assert.ok(page.text.includes(font.sha256));
+  const projectAssets = await request.get(`/api/projects/${res.body.projectId}/assets`).expect(200);
+  assert.strictEqual(projectAssets.body[font.md5ext], font.sha256);
 
   const withFonts = (customFonts) => JSON.stringify({...projectJSON, customFonts});
   assert.throws(() => parseProject(withFonts({})), /customFonts is not an array/);

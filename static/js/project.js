@@ -5,7 +5,6 @@
   const titleInput = document.querySelector('.project-title');
 
   const projectId = player.dataset.projectId;
-  const md5extsToSha256 = JSON.parse(player.dataset.md5extsToSha256);
   const appName = player.dataset.appName;
   const defaultTitle = titleInput.placeholder;
 
@@ -57,7 +56,10 @@
   };
 
   const loadProject = async () => {
-    const projectData = await (await fetchWithErrorHandling(`/api/projects/${projectId}`)).arrayBuffer();
+    const [projectData, md5extsToSha256] = await Promise.all([
+      fetchWithErrorHandling(`/api/projects/${projectId}`).then((res) => res.arrayBuffer()),
+      fetchWithErrorHandling(`/api/projects/${projectId}/assets`).then((res) => res.json())
+    ]);
     setProgress(0.1);
 
     const scaffolding = new Scaffolding.Scaffolding();

@@ -133,12 +133,10 @@ const DEFAULT_DESCRIPTION = 'No description';
 app.get('/projects/:project', (req, res) => {
   const projectId = req.params.project;
   const metadata = db.getCompleteProjectMetadata(projectId);
-  const md5extsToSha256 = db.getMd5extToSha256(projectId);
   db.markProjectAsVisited(projectId);
   render(res, 'project', {
     projectId,
     metadata,
-    md5extsToSha256,
     DEFAULT_TITLE,
     DEFAULT_DESCRIPTION
   });
@@ -234,6 +232,16 @@ app.get('/api/projects/:project', (req, res) => {
   db.markProjectAsLoaded(req.params.project);
   res.type('application/json');
   res.send(data);
+});
+
+app.get('/api/projects/:project/assets', (req, res) => {
+  const projectId = req.params.project;
+  // Throws 404 if the project doesn't exist
+  db.getCompleteProjectMetadata(projectId);
+  const md5extsToSha256 = db.getMd5extToSha256(projectId);
+  // Assets can't change after a project is complete
+  res.header('Cache-Control', 'public, max-age=31557600, immutable');
+  res.json(md5extsToSha256);
 });
 
 app.post('/api/projects/:project', smallJSONBody, (req, res) => {
