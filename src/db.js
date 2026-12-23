@@ -117,6 +117,7 @@ BEGIN
 END;`);
 
 db.exec(`CREATE INDEX IF NOT EXISTS complete_project_assets_by_sha256 ON complete_project_assets(asset_sha256);`);
+db.exec(`CREATE INDEX IF NOT EXISTS assets_by_size ON assets(length(data));`);
 
 /*
   BEGIN TRANSACTION;
