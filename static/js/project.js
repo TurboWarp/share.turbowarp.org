@@ -65,18 +65,31 @@
     scaffolding.appendTo(playerProject);
     setProgress(0.2);
 
+    const isTrusted = (url) => url.startsWith('https://extensions.turbowarp.org/');
+    const answers = {};
+    const askOnce = (message) => answers[message] ??= confirm(message);
     scaffolding.setExtensionSecurityManager({
       getSandboxMode: (extension) => {
-        if (extension.startsWith('https://extensions.turbowarp.org/')) return 'unsandboxed';
+        if (isTrusted(extension)) return 'unsandboxed';
         return 'iframe';
       },
       canLoadExtensionFromProject: (extension) => {
         // Other sandbox modes don't work yet and we don't want completely untrusted JS running
-        if (extension.startsWith('https://extensions.turbowarp.org/')) {
+        if (isTrusted(extension)) {
           return true;
         }
         throw new Error(`Loading extensions from places other than extensions.turbowarp.org not supported yet: ${extension}`);
-      }
+      },
+      canFetch: (url) => isTrusted(url) || askOnce(`Allow this project to connect to ${new URL(url).host}?`),
+      canEmbed: (url) => askOnce(`Allow this project to embed ${new URL(url).host || 'custom HTML'}?`),
+      canOpenWindow: (url) => confirm(`Allow this project to open a new tab?\n\n${url}`),
+      canRedirect: (url) => confirm(`Allow this project to redirect you to another website?\n\n${url}`),
+      canDownload: (url, name) => confirm(`Allow this project to download a file?\n\n${name}`),
+      canRecordAudio: () => askOnce('Allow this project to use your microphone?'),
+      canRecordVideo: () => askOnce('Allow this project to use your camera?'),
+      canReadClipboard: () => askOnce('Allow this project to read your clipboard?'),
+      canNotify: () => askOnce('Allow this project to show notifications?'),
+      canGeolocate: () => askOnce('Allow this project to see your location?')
     });
 
     scaffolding.setUsername('player####'.replace(/#/g, () => String(Math.floor(Math.random() * 10))));
