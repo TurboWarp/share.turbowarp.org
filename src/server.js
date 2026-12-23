@@ -146,11 +146,28 @@ app.get('/projects/:project', (req, res) => {
 
 app.get('/api/assets/:sha256', (req, res) => {
   // TODO: prevent hotlinking
-  const data = db.getAssetData(req.params.sha256);
+  const sha256 = req.params.sha256;
+  const metadata = db.getCompleteAssetMetadata(sha256);
+  if (!metadata) {
+    throw new APIError(404, 'asset does not exist');
+  }
+
+  res.header('ETag', `"${sha256}"`);
   res.header('Cache-Control', 'public, max-age=31557600, immutable');
   res.header('Content-Security-Policy', 'default-src \'none\'');
+
+  // Avoid reading the asset when the response has no body
+  if (req.fresh) {
+    res.status(304).end();
+    return;
+  }
   res.type('application/octet-stream');
-  res.send(data);
+  if (req.method === 'HEAD') {
+    res.header('Content-Length', metadata.size).end();
+    return;
+  }
+
+  res.send(db.getAssetData(sha256));
 });
 
 // Must be registered before the /api/projects/:project routes

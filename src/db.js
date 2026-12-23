@@ -845,6 +845,7 @@ module.exports = {
   getCompleteProjectMetadata,
   getMd5extToSha256,
   getProjectData,
+  getCompleteAssetMetadata,
   getAssetData,
   setProjectTitle,
   setProjectDescription,
