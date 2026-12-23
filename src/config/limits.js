@@ -18,6 +18,11 @@ module.exports.MAX_ASSET_SIZE = 10 * MB;
 module.exports.MAX_TOTAL_PROJECT_SIZE = 500 * MB;
 
 /**
+ * Maximum number of unique assets in each project.
+ */
+module.exports.MAX_PROJECT_ASSETS = 20000;
+
+/**
  * Maximum total size of all assets and projects in the database.
  */
 module.exports.MAX_EVERYTHING_SIZE = 30 * GB;

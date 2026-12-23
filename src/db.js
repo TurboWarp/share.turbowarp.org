@@ -221,6 +221,10 @@ const createIncompleteProject = db.transaction(
       throw new APIError(400, 'project.json too large');
     }
 
+    if (parsedProject.md5exts.length > Limits.MAX_PROJECT_ASSETS) {
+      throw new APIError(400, 'project has too many assets');
+    }
+
     const projectId = nodeCrypto.randomUUID();
     _insertProject.run(projectId, encodedProjectJSON, projectTitle);
 

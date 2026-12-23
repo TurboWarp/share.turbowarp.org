@@ -8,6 +8,7 @@ const supertest = require('supertest');
 const app = require('../src/server');
 const adminApp = require('../src/admin');
 const db = require('../src/db');
+const Limits = require('../src/config/limits');
 
 const {parseProject} = require('../src/parse');
 
@@ -214,6 +215,56 @@ test('assets are deduplicated and garbage collected', async () => {
     .expect(200);
   await request.get(`/api/assets/${asset.sha256}`).expect(404);
   await request.get(`/projects/${second.projectId}`).expect(404);
+});
+
+test('asset caching', async (t) => {
+  const asset = makeAsset(`<svg xmlns="http://www.w3.org/2000/svg">${Math.random()}</svg>`);
+  const project = await uploadCompleteProject([asset]);
+  const url = `/api/assets/${asset.sha256}`;
+  const etag = `"${asset.sha256}"`;
+
+  const getAssetData = t.mock.method(db, 'getAssetData');
+
+  const head = await request.head(url)
+    .expect('ETag', etag)
+    .expect('Content-Type', 'application/octet-stream')
+    .expect(200);
+  assert.strictEqual(+head.headers['content-length'], asset.data.byteLength);
+
+  for (const ifNoneMatch of [etag, `W/${etag}`]) {
+    await request.get(url)
+      .set('If-None-Match', ifNoneMatch)
+      .expect('ETag', etag)
+      .expect('Cache-Control', /immutable/)
+      .expect(304);
+  }
+  assert.strictEqual(getAssetData.mock.callCount(), 0);
+
+  const changed = await request.get(url)
+    .set('If-None-Match', '"something else"')
+    .expect('ETag', etag)
+    .expect(200);
+  assert.ok(Buffer.compare(changed.body, asset.data) === 0);
+
+  await request.delete(`/api/projects/${project.projectId}`)
+    .set('x-ownership-token', project.ownershipToken)
+    .expect(200);
+  await request.get(url).set('If-None-Match', etag).expect(404);
+  await request.head(url).expect(404);
+});
+
+test('project asset count limit', async () => {
+  const assets = Array.from({length: Limits.MAX_PROJECT_ASSETS + 1}, (_, i) => makeAsset(`asset ${i}`));
+  const res = await request.post('/api/projects/new')
+    .send({project: makeProjectJSON(assets), assetInformation: assetInformationFor(assets), title: 'x'})
+    .expect(400);
+  assert.ok(res.text.includes('too many assets'));
+
+  const allowed = await createProject(assets.slice(1));
+  assert.strictEqual(allowed.missingMd5exts.length, Limits.MAX_PROJECT_ASSETS);
+  await request.delete(`/api/projects/${allowed.projectId}`)
+    .set('x-ownership-token', allowed.ownershipToken)
+    .expect(200);
 });
 
 test('invalid new project requests', async () => {
